@@ -219,7 +219,8 @@ body.ro .op.missing { display: none; }
 /* Plano */
 .duo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
 .mapbox { position: relative; height: 580px; border-radius: 28px; overflow: hidden; background: var(--block); box-shadow: var(--shadow); isolation: isolate; }
-#map { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+#map-base { position: absolute; left: -40%; top: -40%; width: 180%; height: 180%; display: block; pointer-events: none; transform-origin: 0 0; will-change: transform; }
+#map { position: relative; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
 #map.dragging { cursor: grabbing; }
 .mapbox.placing #map { cursor: crosshair; }
 .m-block { fill: var(--block); }
@@ -430,6 +431,7 @@ dialog::backdrop { background: rgba(0,0,0,.34); -webkit-backdrop-filter: blur(6p
   <section id="ranking" aria-label="Plano y clasificación de los bares">
     <div class="duo">
       <div class="mapbox" id="mapbox">
+        <svg id="map-base" aria-hidden="true"></svg>
         <svg id="map" role="img" aria-label="Plano de València con los bares de la bitácora"></svg>
         <div class="map-loading" id="map-loading">Cargando el callejero…</div>
         <div class="map-ui">
@@ -724,10 +726,10 @@ function renderCrew() {
 
 /* ---------- plano ---------- */
 const NS = 'http://www.w3.org/2000/svg';
-const svg = $('#map');
+const svg = $('#map'), svgBase = $('#map-base');
 const mk = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
 const L = {};
-['base', 'sea', 'parks', 'streets', 'rail', 'mask', 'bounds', 'slabels', 'blabels', 'hl', 'pins'].forEach(n => { L[n] = mk('g', {}, svg); });
+['base', 'sea', 'parks', 'streets', 'rail', 'mask', 'bounds', 'slabels', 'blabels', 'hl', 'pins'].forEach(n => { L[n] = mk('g', {}, n === 'pins' ? svg : svgBase); });
 mk('rect', { x: -3000, y: -3000, width: GEO.w + 6000, height: GEO.h + 6000, class: 'm-block' }, L.base);
 const proj = (lat, lon) => [(lon - GEO.W) * GEO.KX, (GEO.N - lat) * GEO.KY];
 const unproj = (x, y) => [GEO.N - y / GEO.KY, GEO.W + x / GEO.KX];
@@ -752,10 +754,11 @@ function buildMap() {
   if (MAPA.sea && MAPA.sea.length) mk('path', { d: MAPA.sea.map(a => dStr(dec(a)) + 'Z').join(''), class: 'm-sea' }, L.sea);
   if (MAPA.beach && MAPA.beach.length) mk('path', { d: MAPA.beach.map(a => dStr(dec(a)) + 'Z').join(''), class: 'm-beach' }, L.sea);
   if (MAPA.p && MAPA.p.length) mk('path', { d: MAPA.p.map(a => dStr(dec(a)) + 'Z').join(''), class: 'm-park' }, L.parks);
-  const byC = [[], [], [], [], []];
-  MAPA.s.forEach(a => { (byC[a[0]] || byC[3]).push(dStr(dec(a, 2))); });
+  // calles troceadas en cuadrículas: el navegador solo pinta las que se ven
+  const byC = [{}, {}, {}, {}, {}];
+  MAPA.s.forEach(a => { const o = byC[a[0]] || byC[3], k = Math.floor(a[2] / 900) + '_' + Math.floor(a[3] / 900); (o[k] = o[k] || []).push(dStr(dec(a, 2))); });
   const widths = [20, 15, 12, 8.5, 6];
-  byC.forEach((arr, c) => { if (arr.length) mk('path', { d: arr.join(''), class: 'm-st', 'stroke-width': widths[c] }, L.streets); });
+  byC.forEach((o, c) => { for (const k in o) mk('path', { d: o[k].join(''), class: 'm-st', 'stroke-width': widths[c] }, L.streets); });
   if (MAPA.r && MAPA.r.length) mk('path', { d: MAPA.r.map(a => dStr(dec(a))).join(''), class: 'm-rail' }, L.rail);
   let mask = `M-3000,-3000H${GEO.w + 3000}V${GEO.h + 3000}H-3000Z`;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -793,7 +796,9 @@ function buildMap() {
 function bandMap() {
   const bm = $('#band-map'); if (!bm || !mapBuilt) return;
   bm.textContent = '';
-  bm.appendChild(L.streets.cloneNode(true));
+  const g = mk('g', {}, bm), byW = new Map();
+  L.streets.querySelectorAll('path').forEach(e => { const w = e.getAttribute('stroke-width'); byW.set(w, (byW.get(w) || '') + e.getAttribute('d')); });
+  byW.forEach((d, w) => mk('path', { d, class: 'm-st', 'stroke-width': w }, g));
   const h = homeBox(), cx = h.x + h.w / 2, cy = h.y + h.h / 2;
   bm.setAttribute('viewBox', `${cx - 1500} ${cy - 420} 3000 840`);
 }
@@ -806,12 +811,38 @@ function homeBox() {
   return { x: cx - w / 2, y: cy - h / 2, w, h };
 }
 function px() { const r = svg.getBoundingClientRect(); return { w: r.width || 600, h: r.height || 600, r }; }
-function applyVB() { const p = px(); vb.h = vb.w * p.h / p.w; svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); scalePins(); }
-function fit(b) { const p = px(); const ar = p.h / p.w; let w = b.w; if (b.h / w > ar) w = b.h / ar; vb.w = w; vb.x = b.x + b.w / 2 - w / 2; vb.y = b.y + b.h / 2 - (w * ar) / 2; applyVB(); }
+/* El callejero pesa mucho: al mover solo se desplaza la imagen ya pintada (con un margen MB alrededor)
+   y se vuelve a pintar nítido al parar o cuando se agota el margen. Los bares van en una capa aparte. */
+const MB = 0.4; let bv = null, vbRaf = 0, vbTimer = 0, pinKey = '';
+function applyVB(now) {
+  const p = px(); vb.h = vb.w * p.h / p.w;
+  if (now === true) { cancelAnimationFrame(vbRaf); vbRaf = 0; paintVB(p, true); }
+  else if (!vbRaf) vbRaf = requestAnimationFrame(() => { vbRaf = 0; paintVB(px(), false); });
+}
+function paintVB(p, full) {
+  svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  const key = vb.w + '|' + p.w; if (key !== pinKey) { pinKey = key; scalePins(p); }
+  clearTimeout(vbTimer);
+  if (!full && bv) {
+    const mx = bv.w * MB, my = bv.h * MB, k = bv.w / vb.w;
+    const inside = vb.x >= bv.x - mx && vb.y >= bv.y - my && vb.x + vb.w <= bv.x + bv.w + mx && vb.y + vb.h <= bv.y + bv.h + my;
+    if (inside && k < 4) {
+      const s = vb.w / p.w;
+      svgBase.style.transform = `translate(${(bv.x - mx - vb.x) / s + MB * p.w}px,${(bv.y - my - vb.y) / s + MB * p.h}px) scale(${k})`;
+      vbTimer = setTimeout(() => applyVB(true), 160);
+      return;
+    }
+  }
+  if (bv && !full && bv.x === vb.x && bv.y === vb.y && bv.w === vb.w && bv.h === vb.h) return;
+  bv = { x: vb.x, y: vb.y, w: vb.w, h: vb.h };
+  svgBase.setAttribute('viewBox', `${vb.x - vb.w * MB} ${vb.y - vb.h * MB} ${vb.w * (1 + 2 * MB)} ${vb.h * (1 + 2 * MB)}`);
+  svgBase.style.transform = 'none';
+}
+function fit(b) { const p = px(); const ar = p.h / p.w; let w = b.w; if (b.h / w > ar) w = b.h / ar; vb.w = w; vb.x = b.x + b.w / 2 - w / 2; vb.y = b.y + b.h / 2 - (w * ar) / 2; applyVB(true); }
 function zoomAt(mx, my, f) { const nw = Math.min(14000, Math.max(160, vb.w * f)); f = nw / vb.w; vb.x = mx - (mx - vb.x) * f; vb.y = my - (my - vb.y) * f; vb.w = nw; applyVB(); }
 function toMap(cx, cy) { const { r } = px(); return [vb.x + (cx - r.left) / r.width * vb.w, vb.y + (cy - r.top) / r.height * vb.h]; }
-function scalePins() {
-  const s = vb.w / px().w;
+function scalePins(p = px()) {
+  const s = vb.w / p.w;
   const sp = [...L.pins.querySelectorAll('.pin')].map(g => ({ g, v: Number(g.dataset.v) || 0, sx: (g.dataset.x - vb.x) / s, sy: (g.dataset.y - vb.y) / s }));
   const placed = sp.map(o => ({ x0: o.sx - 14, y0: o.sy - 14, x1: o.sx + 14, y1: o.sy + 14 }));
   sp.sort((a, b) => b.v - a.v).forEach(o => {
@@ -888,7 +919,7 @@ svg.addEventListener('wheel', e => { e.preventDefault(); const [mx, my] = toMap(
 $('#z-in').addEventListener('click', () => zoomAt(vb.x + vb.w / 2, vb.y + vb.h / 2, 0.7));
 $('#z-out').addEventListener('click', () => zoomAt(vb.x + vb.w / 2, vb.y + vb.h / 2, 1.4));
 $('#z-home').addEventListener('click', () => fit(homeBox()));
-new ResizeObserver(() => applyVB()).observe(svg);
+new ResizeObserver(() => applyVB(true)).observe(svg);
 function mapClick(e, target) {
   if (S.placing) {
     const [mx, my] = toMap(e.clientX, e.clientY);
@@ -1422,7 +1453,7 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('tr[data-open-bar]')) openBar(e.target.dataset.openBar); });
 
 /* ---------- arranque ---------- */
-buildMap(); applyVB(); renderCounts();
+buildMap(); applyVB(true); renderCounts();
 function loadSnapshot(aviso = true) {
   let snap = null;
   try { snap = JSON.parse($('#snapshot').textContent); } catch { snap = null; }
